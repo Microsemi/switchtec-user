@@ -504,6 +504,53 @@ int switchtec_inject_err_ack_nack(struct switchtec_dev *dev, int phys_port_id,
 int switchtec_inject_err_cto(struct switchtec_dev *dev, int phys_port_id);
 
 /**
+ * @brief Gen6 CRC error types
+ */
+enum switchtec_lnkerr_gen6_crc_type {
+	/** LCRC of transmitted TLPs */
+	SWITCHTEC_LNKERR_GEN6_CRC_TLP_LCRC = 0,
+	/** CRC of transmitted ACK/NAK DLLPs */
+	SWITCHTEC_LNKERR_GEN6_CRC_ACK_NAK_DLLP = 1,
+	/** CRC of transmitted UpdateFC DLLPs */
+	SWITCHTEC_LNKERR_GEN6_CRC_UPDFC_DLLP = 2,
+};
+
+/**
+ * @brief Gen6 sequence number error types
+ */
+enum switchtec_lnkerr_gen6_seqnum_type {
+	/** sequence number of transmitted TLPs */
+	SWITCHTEC_LNKERR_GEN6_SEQ_TLP = 0,
+	/** AckNak_Seq_Num of transmitted ACK/NAK DLLPs */
+	SWITCHTEC_LNKERR_GEN6_SEQ_ACK_NAK = 1,
+};
+
+/**
+ * @brief Gen6 DLLP error types
+ */
+enum switchtec_lnkerr_gen6_dllp_type {
+	/** block transmission of ACK/NAK DLLPs until stopped */
+	SWITCHTEC_LNKERR_GEN6_DLLP_BLOCK_ACK_NAK = 0,
+	/** block transmission of UpdateFC DLLPs until stopped */
+	SWITCHTEC_LNKERR_GEN6_DLLP_BLOCK_UPDFC = 1,
+	/** transmit NAK DLLPs in place of ACK DLLPs (not in Flit Mode) */
+	SWITCHTEC_LNKERR_GEN6_DLLP_NAK = 2,
+};
+
+int switchtec_inject_err_crc_gen6(struct switchtec_dev *dev,
+				  int phys_port_id, uint8_t count,
+				  enum switchtec_lnkerr_gen6_crc_type crc_type);
+int switchtec_inject_err_tlp_seq_num_gen6(struct switchtec_dev *dev,
+					  int phys_port_id, uint8_t count,
+					  enum switchtec_lnkerr_gen6_seqnum_type seqnum_type,
+					  uint8_t offset);
+int switchtec_inject_err_dllp_gen6(struct switchtec_dev *dev,
+				   int phys_port_id, uint8_t count,
+				   enum switchtec_lnkerr_gen6_dllp_type dllp_type);
+int switchtec_inject_err_stop_gen6(struct switchtec_dev *dev,
+				   int phys_port_id);
+
+/**
  * @brief Return whether a Switchtec device is a Gen 3 device.
  */
 static inline int switchtec_is_gen3(struct switchtec_dev *dev)
