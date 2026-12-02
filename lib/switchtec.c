@@ -1439,12 +1439,18 @@ static int append_log_header(int fd, uint32_t sdk_version,
 	return ret;
 }
 
+/*
+ * Factor (x100) that converts a log timestamp to nanoseconds: Gen3 counts
+ * in 10 ns, Gen4/Gen5 in 8.33 ns ticks and Gen6 in microseconds.
+ */
 static int get_ts_factor(enum switchtec_gen gen)
 {
 	if (gen == SWITCHTEC_GEN_UNKNOWN)
 		return 0;
 	else if (gen == SWITCHTEC_GEN3)
 		return 1000;
+	else if (gen == SWITCHTEC_GEN6)
+		return 100000;
 	else
 		return 833;
 }
