@@ -2817,6 +2817,277 @@ static int aer_event_gen(int argc, char **argv)
 
 #define CMD_DESC_LNKERR_INJECT "Inject a link error"
 
+struct lnkerr_type_name {
+	const char *name;
+	int value;
+};
+
+static const struct lnkerr_type_name lnkerr_gen6_crc_types[] = {
+	{"ack-nak", SWITCHTEC_LNKERR_GEN6_CRC_ACK_NAK_DLLP},
+	{"updfc", SWITCHTEC_LNKERR_GEN6_CRC_UPDFC_DLLP},
+	{NULL}
+};
+
+static const struct lnkerr_type_name lnkerr_gen6_seq_types[] = {
+	{"tlp", SWITCHTEC_LNKERR_GEN6_SEQ_TLP},
+	{"ack-nak", SWITCHTEC_LNKERR_GEN6_SEQ_ACK_NAK},
+	{NULL}
+};
+
+static const struct lnkerr_type_name lnkerr_gen6_dllp_types[] = {
+	{"nak", SWITCHTEC_LNKERR_GEN6_DLLP_NAK},
+	{"block-ack-nak", SWITCHTEC_LNKERR_GEN6_DLLP_BLOCK_ACK_NAK},
+	{"block-updfc", SWITCHTEC_LNKERR_GEN6_DLLP_BLOCK_UPDFC},
+	{NULL}
+};
+
+static const char *lnkerr_type_str(const struct lnkerr_type_name *entry,
+				   int value)
+{
+	for (; entry->name; entry++)
+		if (entry->value == value)
+			return entry->name;
+	return "?";
+}
+
+/* --type for the selected command; dflt when not given */
+static int lnkerr_type_parse(const struct lnkerr_type_name *types,
+			     const char *type_name, int dflt, const char *what)
+{
+	const struct lnkerr_type_name *entry;
+
+	if (!type_name)
+		return dflt;
+
+	for (entry = types; entry->name; entry++)
+		if (!strcasecmp(type_name, entry->name))
+			return entry->value;
+
+	fprintf(stderr, "Invalid --type '%s' for %s. Valid types:",
+		type_name, what);
+	for (entry = types; entry->name; entry++)
+		fprintf(stderr, " %s", entry->name);
+	fprintf(stderr, "\n");
+	return -1;
+}
+
+static void lnkerr_count_str(int count, char *buf, size_t len)
+{
+	if (count)
+		snprintf(buf, len, "count %d", count);
+	else
+		snprintf(buf, len, "continuous");
+}
+
+static void lnkerr_ignored(const char *flag)
+{
+	printf("Ignoring %s flag, not valid for the currently selected command.\n",
+	       flag);
+}
+
+static void lnkerr_reset_warning(struct switchtec_dev *dev, int port)
+{
+	fprintf(stderr,
+		"The link partner may stop responding and may require a reset to recover.\n"
+		"To stop the injection: switchtec diag linkerr-inject %s --stop -p %d\n",
+		switchtec_name(dev), port);
+}
+
+static void lnkerr_block_warning(struct switchtec_dev *dev, int port,
+				 int dllp_type)
+{
+	fprintf(stderr,
+		"WARNING: This operation blocks %s DLLPs on port %d until stopped.\n"
+		"The count does not apply to this error type.\n",
+		dllp_type == SWITCHTEC_LNKERR_GEN6_DLLP_BLOCK_UPDFC ?
+		"UpdateFC" : "ACK/NAK", port);
+	lnkerr_reset_warning(dev, port);
+}
+
+/*
+ * Count 0 on a DLLP error: a CRC error on every ACK/NAK or UpdateFC DLLP,
+ * or a NAK in place of every ACK, prevents the link partner from making
+ * progress, as blocking these DLLPs does.
+ */
+static void lnkerr_continuous_warning(struct switchtec_dev *dev, int port,
+				      const char *what)
+{
+	fprintf(stderr,
+		"WARNING: This operation injects %s on port %d continuously until stopped.\n",
+		what, port);
+	lnkerr_reset_warning(dev, port);
+}
+
+/*
+ * Gen6 link error injection. count, seq_offset, enable < 0: not given.
+ * type_name: the --type string, NULL = default type of the command.
+ * Returns 0 on success, -1 on failure (the message is already printed).
+ */
+static int linkerr_inject_gen6(struct switchtec_dev *dev, int port,
+			       int inject_dllp, int inject_dllp_crc,
+			       int inject_tlp_lcrc, int inject_tlp_seq,
+			       int inject_nack, int inject_cto, int inject_stop,
+			       int enable, int count, int seq_offset,
+			       const char *type_name, char *dllp_data)
+{
+	int dllp_type = SWITCHTEC_LNKERR_GEN6_DLLP_BLOCK_ACK_NAK;
+	int crc_type;
+	int seq_type;
+	uint32_t data = 0;
+	char cnt[32];
+	int ret;
+
+	if (inject_cto) {
+		ret = switchtec_inject_err_cto(dev, port);
+		if (ret)
+			goto lib_err;
+		printf("Port %d: credit timeout injection requested.\n", port);
+		printf("Note: This takes effect only if credit timeout is enabled for the port\n"
+		       "in the device configuration and the link is in L0.\n");
+		return 0;
+	}
+
+	if (inject_stop || ((inject_dllp_crc || inject_tlp_lcrc) &&
+			    enable == 0)) {
+		ret = switchtec_inject_err_stop_gen6(dev, port);
+		if (ret)
+			goto lib_err;
+		printf("Port %d: link error injection stopped.\n", port);
+		return 0;
+	}
+
+	if (inject_dllp && dllp_data) {
+		uint32_t *dw = NULL;
+		int num_dwords = 0;
+
+		if (convert_hex_str(dllp_data, &dw, &num_dwords, 8) ||
+		    num_dwords == 0) {
+			fprintf(stderr, "Must provide a single valid DLLP data dword\n");
+			free(dw);
+			return -1;
+		}
+		data = dw[0];
+		free(dw);
+
+		/* same encoding as before: bits 7:0 count, bits 9:8 type */
+		dllp_type = (data >> 8) & 0x3;
+		if (dllp_type > SWITCHTEC_LNKERR_GEN6_DLLP_NAK) {
+			fprintf(stderr, "DLLP error type 3 (-i bits 9:8) is reserved.\n");
+			return -1;
+		}
+		if (type_name)
+			printf("Ignoring -T flag, -i selects the DLLP error type.\n");
+		if (count >= 0)
+			printf("Ignoring -c flag, -i selects the count.\n");
+		count = data ? (data & 0xFF) : 1;
+		printf("Note: -i 0x%08x selects DLLP error type %s, count %d on Gen6.\n",
+		       data, lnkerr_type_str(lnkerr_gen6_dllp_types, dllp_type),
+		       count);
+		if (data & ~0x3FFu)
+			printf("Note: bits 31:10 of -i 0x%08x are ignored on Gen6.\n",
+			       data);
+	} else if (inject_dllp) {
+		dllp_type = lnkerr_type_parse(lnkerr_gen6_dllp_types,
+					      type_name,
+					      SWITCHTEC_LNKERR_GEN6_DLLP_BLOCK_ACK_NAK,
+					      "--dllp");
+		if (dllp_type < 0)
+			return -1;
+	}
+
+	if (count < 0)
+		count = 1;
+	lnkerr_count_str(count, cnt, sizeof(cnt));
+
+	if (inject_dllp_crc) {
+		crc_type = lnkerr_type_parse(lnkerr_gen6_crc_types, type_name,
+					     SWITCHTEC_LNKERR_GEN6_CRC_ACK_NAK_DLLP,
+					     "--dllp-crc");
+		if (crc_type < 0)
+			return -1;
+		if (!count && crc_type == SWITCHTEC_LNKERR_GEN6_CRC_UPDFC_DLLP)
+			lnkerr_continuous_warning(dev, port,
+				"CRC errors on all transmitted UpdateFC DLLPs");
+		else if (!count)
+			lnkerr_continuous_warning(dev, port,
+				"CRC errors on all transmitted ACK/NAK DLLPs");
+		ret = switchtec_inject_err_crc_gen6(dev, port, count, crc_type);
+		if (ret)
+			goto lib_err;
+		printf("Port %d: injecting CRC errors on transmitted %s DLLPs, %s.\n",
+		       port, crc_type == SWITCHTEC_LNKERR_GEN6_CRC_UPDFC_DLLP ?
+		       "UpdateFC" : "ACK/NAK", cnt);
+	} else if (inject_tlp_lcrc) {
+		ret = switchtec_inject_err_crc_gen6(dev, port, count,
+						    SWITCHTEC_LNKERR_GEN6_CRC_TLP_LCRC);
+		if (ret)
+			goto lib_err;
+		printf("Port %d: injecting LCRC errors on transmitted TLPs, %s.\n",
+		       port, cnt);
+	} else if (inject_tlp_seq) {
+		seq_type = lnkerr_type_parse(lnkerr_gen6_seq_types, type_name,
+					     SWITCHTEC_LNKERR_GEN6_SEQ_TLP,
+					     "--tlp-seq");
+		if (seq_type < 0)
+			return -1;
+		if (seq_offset < 0)
+			seq_offset = 1;
+		if (seq_offset < 1 || seq_offset > 255) {
+			fprintf(stderr,
+				"Sequence number offset out of range. Valid range is 1-255.\n");
+			return -1;
+		}
+		ret = switchtec_inject_err_tlp_seq_num_gen6(dev, port, count,
+							    seq_type, seq_offset);
+		if (ret)
+			goto lib_err;
+		printf("Port %d: injecting sequence number errors (+%d) on transmitted %s, %s.\n",
+		       port, seq_offset,
+		       seq_type == SWITCHTEC_LNKERR_GEN6_SEQ_ACK_NAK ?
+		       "ACK/NAK DLLPs" : "TLPs", cnt);
+	} else if (inject_nack) {
+		if (!count)
+			lnkerr_continuous_warning(dev, port,
+				"NAK DLLPs in place of ACK DLLPs");
+		ret = switchtec_inject_err_dllp_gen6(dev, port, count,
+						     SWITCHTEC_LNKERR_GEN6_DLLP_NAK);
+		if (ret)
+			goto lib_err;
+		printf("Port %d: transmitting NAK DLLPs in place of ACK DLLPs, %s.\n",
+		       port, cnt);
+	} else if (inject_dllp) {
+		if (dllp_type != SWITCHTEC_LNKERR_GEN6_DLLP_NAK)
+			lnkerr_block_warning(dev, port, dllp_type);
+		else if (!count)
+			lnkerr_continuous_warning(dev, port,
+				"NAK DLLPs in place of ACK DLLPs");
+
+		ret = switchtec_inject_err_dllp_gen6(dev, port, count,
+						     dllp_type);
+		if (ret)
+			goto lib_err;
+
+		if (dllp_type != SWITCHTEC_LNKERR_GEN6_DLLP_NAK) {
+			printf("Port %d: blocking %s DLLPs until stopped.\n",
+			       port,
+			       dllp_type == SWITCHTEC_LNKERR_GEN6_DLLP_BLOCK_UPDFC ?
+			       "UpdateFC" : "ACK/NAK");
+			return 0;
+		}
+		printf("Port %d: transmitting NAK DLLPs in place of ACK DLLPs, %s.\n",
+		       port, cnt);
+	}
+
+	if (!count)
+		printf("Note: The injection continues until it is stopped with --stop.\n");
+
+	return 0;
+
+lib_err:
+	switchtec_perror("linkerr-inject");
+	return -1;
+}
+
 static int linkerr_inject(int argc, char ** argv)
 {
 	int ret = 0;
@@ -2830,19 +3101,31 @@ static int linkerr_inject(int argc, char ** argv)
 		int inject_tlp_seq;
 		int inject_nack;
 		int inject_cto;
-		uint8_t enable;
-		uint8_t count;
-		uint16_t dllp_rate;
-		uint16_t tlp_rate;
-		uint16_t seq_num;
+		int inject_stop;
+		/*
+		 * CFG_NONNEGATIVE stores an unsigned int: every numeric
+		 * field must be 4 bytes, or it overwrites its neighbours.
+		 * -1 = option not given.
+		 */
+		int enable;
+		int count;
+		unsigned int dllp_rate;
+		unsigned int tlp_rate;
+		unsigned int seq_num;
+		int seq_offset;
 		char * dllp_data;
+		char *type;
 		int phy_port;
-	} cfg = {};
+	} cfg = {
+		.enable = -1,
+		.count = -1,
+		.seq_offset = -1,
+	};
 
 	const struct argconfig_options opts[] = {
 		DEVICE_OPTION,
 		{"dllp", 'd', "", CFG_NONE, &cfg.inject_dllp,
-		 no_argument, "Inject a DLLP"},
+		 no_argument, "Inject a DLLP. Gen6: DLLP error, default type block-ack-nak, which blocks ACK/NAK DLLPs until stopped; see --type"},
 		{"dllp-crc", 'D', "", CFG_NONE, &cfg.inject_dllp_crc,
 		 no_argument, "Inject a DLLP CRC error"},
 		{"tlp-lcrc", 'l', "", CFG_NONE, &cfg.inject_tlp_lcrc,
@@ -2850,23 +3133,30 @@ static int linkerr_inject(int argc, char ** argv)
 		{"tlp-seq", 's', "", CFG_NONE, &cfg.inject_tlp_seq,
 		 no_argument, "Inject a TLP Sequence Number error"},
 		{"nack", 'n', "", CFG_NONE, &cfg.inject_nack, no_argument,
-		 "Inject an ACK to NACK error"},
+		 "Inject an ACK to NACK error. Gen6: NAKs replace the next --count ACKs"},
 		{"cto", 't', "", CFG_NONE, &cfg.inject_cto, no_argument,
-		 "Inject a TLP Credit Timeout"},
+		 "Inject a TLP Credit Timeout (Gen5/Gen6). Gen6: takes effect only if credit timeout is enabled for the port in the device configuration"},
+		{"stop", 'X', "", CFG_NONE, &cfg.inject_stop, no_argument,
+		 "Gen6: stop any link error injection on the port"},
 		{"port", 'p', "", CFG_NONNEGATIVE, &cfg.phy_port,
 		 required_argument, "physical port ID, default: port 0"},
 		{"enable", 'e', "", CFG_NONNEGATIVE, &cfg.enable,
-		 required_argument, "enable DLLP CRC Error Injection or TLP LCRC Error Injection, default: 0"},
+		 required_argument, "enable DLLP CRC Error Injection or TLP LCRC Error Injection, default: 0 (Gen6: default 1, -e 0 stops the injection)"},
 		{"data", 'i', "", CFG_STRING, &cfg.dllp_data, required_argument,
-		 "DLLP data to inject, a single dword in hex prefixed with \"0x\""},
+		 "DLLP data to inject, a single dword in hex prefixed with \"0x\". Gen6: bits 7:0 = count, bits 9:8 = type (0 block-ack-nak, 1 block-updfc, 2 nak), other bits ignored"},
+		{"type", 'T', "TYPE", CFG_STRING, &cfg.type, required_argument,
+		 "Gen6 error type. -D: ack-nak (default), updfc. -s: tlp (default), ack-nak. -d: block-ack-nak (default), block-updfc, nak"},
 		{"seq_num", 'S', "", CFG_NONNEGATIVE, &cfg.seq_num,
-		 required_argument, "sequence number of ACK to be replaced by NACK (0-4095)"},
+		 required_argument, "sequence number of ACK to be replaced by NACK (0-4095), not supported on Gen6"},
 		{"count", 'c', "", CFG_NONNEGATIVE, &cfg.count,
-		 required_argument, "number of times to replace ACK with NACK (0-255)"},
+		 required_argument, "number of times to replace ACK with NACK (0-255). Gen6: number of errors for -D/-l/-s/-n/-d (default 1; 0 = continuous until --stop)"},
+		{"seq-offset", 'o', "", CFG_NONNEGATIVE, &cfg.seq_offset,
+		 required_argument,
+		 "Gen6 -s: value added to the sequence number (1-255, default 1)"},
 		{"dllp-crc-rate", 'r', "", CFG_NONNEGATIVE, &cfg.dllp_rate,
-		 required_argument, "valid range (0-4096). errors are injected at intervals of rate x 256 x clk "},
+		 required_argument, "valid range (0-4096). errors are injected at intervals of rate x 256 x clk (Gen6: no rate, ignored)"},
 		{"tlp-lcrc-rate", 'R', "", CFG_NONNEGATIVE, &cfg.tlp_rate,
-		 required_argument, "valid range (0-7). Ex. rate = 1 -> every other TLP has an error"},
+		 required_argument, "valid range (0-7). Ex. rate = 1 -> every other TLP has an error (Gen6: no rate, ignored)"},
 		{NULL}
 	};
 
@@ -2875,7 +3165,7 @@ static int linkerr_inject(int argc, char ** argv)
 
 	int total_en = cfg.inject_dllp + cfg.inject_dllp_crc +
 		       cfg.inject_tlp_lcrc + cfg.inject_tlp_seq +
-		       cfg.inject_nack + cfg.inject_cto;
+		       cfg.inject_nack + cfg.inject_cto + cfg.inject_stop;
 	if (total_en > 1) {
 		fprintf(stderr, "Cannot enable more than one link error injection command at a time.\n");
 		return -1;
@@ -2885,9 +3175,72 @@ static int linkerr_inject(int argc, char ** argv)
 		return -1;
 	}
 
+	if (cfg.count > 255) {
+		fprintf(stderr, "Count out of range. Valid range is 0-255\n");
+		return -1;
+	}
+
+	if (switchtec_is_gen6(cfg.dev)) {
+		int crc = cfg.inject_dllp_crc || cfg.inject_tlp_lcrc;
+		int uses_count = cfg.inject_dllp || crc ||
+				 cfg.inject_tlp_seq || cfg.inject_nack;
+
+		if (cfg.enable >= 0 && !crc)
+			lnkerr_ignored("-e enable");
+		if (cfg.inject_nack && cfg.seq_num)
+			printf("Ignoring -S flag, not supported on Gen6.\n");
+		else if (cfg.seq_num)
+			lnkerr_ignored("-S");
+		if (cfg.inject_dllp_crc && cfg.dllp_rate)
+			printf("Ignoring -r flag, not supported on Gen6; use --count.\n");
+		else if (cfg.dllp_rate)
+			lnkerr_ignored("-r");
+		if (cfg.inject_tlp_lcrc && cfg.tlp_rate)
+			printf("Ignoring -R flag, not supported on Gen6; use --count.\n");
+		else if (cfg.tlp_rate)
+			lnkerr_ignored("-R");
+		if (cfg.count >= 0 && !uses_count)
+			lnkerr_ignored("-c");
+		if (cfg.seq_offset >= 0 && !cfg.inject_tlp_seq)
+			lnkerr_ignored("-o");
+		if (cfg.type && !(cfg.inject_dllp || cfg.inject_dllp_crc ||
+				  cfg.inject_tlp_seq))
+			lnkerr_ignored("-T");
+		if (cfg.dllp_data && !cfg.inject_dllp)
+			lnkerr_ignored("-i");
+
+		ret = linkerr_inject_gen6(cfg.dev, cfg.phy_port,
+					  cfg.inject_dllp, cfg.inject_dllp_crc,
+					  cfg.inject_tlp_lcrc, cfg.inject_tlp_seq,
+					  cfg.inject_nack, cfg.inject_cto,
+					  cfg.inject_stop,
+					  crc ? cfg.enable : -1,
+					  uses_count ? cfg.count : -1,
+					  cfg.seq_offset,
+					  cfg.inject_tlp_lcrc ? NULL : cfg.type,
+					  cfg.inject_dllp ? cfg.dllp_data : NULL);
+		if (ret)
+			return -1;
+		if (cfg.inject_stop || (crc && cfg.enable == 0))
+			return 0;
+
+		printf("Link error injected successfully.\n");
+		return 0;
+	}
+
+	if (cfg.inject_stop || cfg.type || cfg.seq_offset >= 0) {
+		fprintf(stderr,
+			"--stop, --type and --seq-offset are only supported on Gen6.\n");
+		return -1;
+	}
+
+	/* Gen4/Gen5: -e not given = 0, as before */
+	if (cfg.enable < 0)
+		cfg.enable = 0;
+
 	if (cfg.enable && !(cfg.inject_dllp_crc || cfg.inject_tlp_lcrc))
 		printf("Ignoring -e enable flag, not valid for the currently selected command.\n");
-	if (!cfg.inject_nack && cfg.count)
+	if (!cfg.inject_nack && cfg.count >= 0)
 		printf("Ignoring -c flag, not valid for the currently selected command.\n");
 	if (!cfg.inject_nack && cfg.seq_num)
 		printf("Ignoring -S flag, not valid for the currently selected command.\n");
@@ -2932,11 +3285,6 @@ static int linkerr_inject(int argc, char ** argv)
 						    cfg.enable, cfg.dllp_rate);
 	}
 	if (cfg.inject_tlp_lcrc) {
-		if (switchtec_is_gen6(cfg.dev)) {
-			fprintf(stderr, "TLP LCRC error injection is not supported on Gen6.\n");
-			free(dllp_data_dword);
-			return -1;
-		}
 		if (cfg.tlp_rate > 7) {
 			fprintf(stderr, "TLP LCRC rate out of range. Valid range is 0-7.\n");
 			free(dllp_data_dword);
@@ -2945,6 +3293,7 @@ static int linkerr_inject(int argc, char ** argv)
 		ret = switchtec_inject_err_tlp_lcrc(cfg.dev, cfg.phy_port,
 						    cfg.enable, cfg.tlp_rate);
 		if (ret) {
+			switchtec_perror("linkerr-inject");
 			free(dllp_data_dword);
 			return -1;
 		}
@@ -2952,23 +3301,14 @@ static int linkerr_inject(int argc, char ** argv)
 	if (cfg.inject_tlp_seq)
 		ret = switchtec_inject_err_tlp_seq_num(cfg.dev, cfg.phy_port);
 	if (cfg.inject_nack) {
-		if (switchtec_is_gen6(cfg.dev)) {
-			fprintf(stderr, "ACK to NACK error injection is not supported on Gen6.\n");
-			free(dllp_data_dword);
-			return -1;
-		}
 		if (cfg.seq_num > 4095) {
 			fprintf(stderr, "Sequence number out of range. Valid range is 0-4095).\n");
 			free(dllp_data_dword);
 			return -1;
 		}
-		if (cfg.count > 255) {
-			fprintf(stderr, "Count out of range. Valid range is 0-255\n");
-			free(dllp_data_dword);
-			return -1;
-		}
 		ret = switchtec_inject_err_ack_nack(cfg.dev, cfg.phy_port,
-						    cfg.seq_num, cfg.count);
+						    cfg.seq_num,
+						    cfg.count < 0 ? 0 : cfg.count);
 	}
 	if (cfg.inject_cto) {
 		if (!switchtec_is_gen5(cfg.dev) && !switchtec_is_gen6(cfg.dev)) {

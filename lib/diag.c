@@ -2497,10 +2497,138 @@ int switchtec_aer_event_gen(struct switchtec_dev *dev, int port_id,
 }
 
 /**
+ * @brief Gen6: inject DLLP errors into a physical port
+ * @param[in] dev	Switchtec device handle
+ * @param[in] phys_port_id Physical port id
+ * @param[in] count	Number of errors (1-255); 0 = continuous until stopped.
+ *			The count applies to SWITCHTEC_LNKERR_GEN6_DLLP_NAK
+ *			only; the two blocking types continue until stopped
+ * @param[in] dllp_type	One of enum switchtec_lnkerr_gen6_dllp_type
+ * @return 0 on success, or a negative value on failure
+ */
+int switchtec_inject_err_dllp_gen6(struct switchtec_dev *dev,
+				   int phys_port_id, uint8_t count,
+				   enum switchtec_lnkerr_gen6_dllp_type dllp_type)
+{
+	uint32_t output;
+	struct switchtec_lnkerr_dllp_gen6_in cmd = {
+		.subcmd = MRPC_ERR_INJ_DLLP_GEN6,
+		.phys_port_id = phys_port_id,
+		.dllp_count = count,
+		.dllp_type = dllp_type,
+	};
+
+	if (!switchtec_is_gen6(dev)) {
+		errno = ENOTSUP;
+		return -1;
+	}
+
+	if (dllp_type > SWITCHTEC_LNKERR_GEN6_DLLP_NAK) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	return switchtec_cmd(dev, MRPC_MRPC_ERR_INJ, &cmd,
+			     sizeof(cmd), &output, sizeof(output));
+}
+
+/**
+ * @brief Gen6: inject CRC errors into a physical port
+ * @param[in] dev	Switchtec device handle
+ * @param[in] phys_port_id Physical port id
+ * @param[in] count	Number of errors (1-255); 0 = continuous until stopped
+ * @param[in] crc_type	One of enum switchtec_lnkerr_gen6_crc_type
+ * @return 0 on success, or a negative value on failure
+ */
+int switchtec_inject_err_crc_gen6(struct switchtec_dev *dev,
+				  int phys_port_id, uint8_t count,
+				  enum switchtec_lnkerr_gen6_crc_type crc_type)
+{
+	uint32_t output;
+	struct switchtec_lnkerr_dllp_crc_gen6_in cmd = {
+		.subcmd = MRPC_ERR_INJ_DLLP_CRC_GEN6,
+		.phys_port_id = phys_port_id,
+		.dllp_count = count,
+		.crc_type = crc_type,
+	};
+
+	if (!switchtec_is_gen6(dev)) {
+		errno = ENOTSUP;
+		return -1;
+	}
+
+	if (crc_type > SWITCHTEC_LNKERR_GEN6_CRC_UPDFC_DLLP) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	return switchtec_cmd(dev, MRPC_MRPC_ERR_INJ, &cmd,
+			     sizeof(cmd), &output, sizeof(output));
+}
+
+/**
+ * @brief Gen6: inject sequence number errors into a physical port
+ * @param[in] dev	Switchtec device handle
+ * @param[in] phys_port_id Physical port id
+ * @param[in] count	Number of errors (1-255); 0 = continuous until stopped
+ * @param[in] seqnum_type One of enum switchtec_lnkerr_gen6_seqnum_type
+ * @param[in] offset	Value added to the sequence number (1-255; 0 injects
+ *			nothing)
+ * @return 0 on success, or a negative value on failure
+ */
+int switchtec_inject_err_tlp_seq_num_gen6(struct switchtec_dev *dev,
+					  int phys_port_id, uint8_t count,
+					  enum switchtec_lnkerr_gen6_seqnum_type seqnum_type,
+					  uint8_t offset)
+{
+	uint32_t output;
+	struct switchtec_lnkerr_tlp_seqn_gen6_in cmd = {
+		.subcmd = MRPC_ERR_INJ_TLP_SEQ_GEN6,
+		.phys_port_id = phys_port_id,
+		.err_count = count,
+		.seqnum_type = seqnum_type,
+		.bad_seqnum = offset,
+	};
+
+	if (!switchtec_is_gen6(dev)) {
+		errno = ENOTSUP;
+		return -1;
+	}
+
+	if (seqnum_type > SWITCHTEC_LNKERR_GEN6_SEQ_ACK_NAK) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	return switchtec_cmd(dev, MRPC_MRPC_ERR_INJ, &cmd,
+			     sizeof(cmd), &output, sizeof(output));
+}
+
+/**
+ * @brief Gen6: stop any link error injection on a physical port
+ * @param[in] dev	Switchtec device handle
+ * @param[in] phys_port_id Physical port id
+ * @return 0 on success, or a negative value on failure
+ *
+ * There is no dedicated stop request. This sends a sequence number
+ * injection with count 1 and offset 0, which replaces any active link
+ * error injection on the port and does not change any sequence number.
+ */
+int switchtec_inject_err_stop_gen6(struct switchtec_dev *dev,
+				   int phys_port_id)
+{
+	return switchtec_inject_err_tlp_seq_num_gen6(dev, phys_port_id, 1,
+						     SWITCHTEC_LNKERR_GEN6_SEQ_TLP,
+						     0);
+}
+
+/**
  * @brief Inject a DLLP into a physical port
  * @param[in] dev	Switchtec device handle
  * @param[in] phys_port_id Physical port id
- * @param[in] data	DLLP data
+ * @param[in] data	DLLP data. Gen6: bits 7:0 = count, bits 9:8 = DLLP
+ *			error type (see switchtec_inject_err_dllp_gen6());
+ *			0 = count 1, block ACK/NAK
  * @return 0 on success, or a negative value on failure
  */
 int switchtec_inject_err_dllp(struct switchtec_dev *dev, int phys_port_id,
@@ -2508,17 +2636,10 @@ int switchtec_inject_err_dllp(struct switchtec_dev *dev, int phys_port_id,
 {
 	uint32_t output;
 
-	if (switchtec_is_gen6(dev)) {
-		struct switchtec_lnkerr_dllp_gen6_in cmd = {
-			.subcmd = MRPC_ERR_INJ_DLLP_GEN6,
-			.phys_port_id = phys_port_id,
-			.dllp_count = data ? (data & 0xFF) : 1,
-			.dllp_type = (data >> 8) & 0x3,
-		};
-
-		return switchtec_cmd(dev, MRPC_MRPC_ERR_INJ, &cmd,
-				     sizeof(cmd), &output, sizeof(output));
-	}
+	if (switchtec_is_gen6(dev))
+		return switchtec_inject_err_dllp_gen6(dev, phys_port_id,
+						      data ? (data & 0xFF) : 1,
+						      (data >> 8) & 0x3);
 
 	struct switchtec_lnkerr_dllp_in cmd = {
 		.subcmd = MRPC_ERR_INJ_DLLP,
@@ -2535,8 +2656,12 @@ int switchtec_inject_err_dllp(struct switchtec_dev *dev, int phys_port_id,
  * @param[in] dev	Switchtec device handle
  * @param[in] phys_port_id Physical port id
  * @param[in] enable	Enable DLLP CRC error injection
- * @param[in] rate 	Rate of the error injection
+ * @param[in] rate	Rate of the error injection (not used on Gen6)
  * @return 0 on success, or a negative value on failure
+ *
+ * Gen6: enable != 0 injects one CRC error on an ACK/NAK DLLP, enable == 0
+ * calls switchtec_inject_err_stop_gen6(). Use
+ * switchtec_inject_err_crc_gen6() for the count and the CRC type.
  */
 int switchtec_inject_err_dllp_crc(struct switchtec_dev *dev,
 				  int phys_port_id, int enable,
@@ -2545,14 +2670,11 @@ int switchtec_inject_err_dllp_crc(struct switchtec_dev *dev,
 	uint32_t output;
 
 	if (switchtec_is_gen6(dev)) {
-		struct switchtec_lnkerr_dllp_crc_gen6_in cmd = {
-			.subcmd = MRPC_ERR_INJ_DLLP_CRC_GEN6,
-			.phys_port_id = phys_port_id,
-			.dllp_count = 0,
-		};
-
-		return switchtec_cmd(dev, MRPC_MRPC_ERR_INJ, &cmd,
-				     sizeof(cmd), &output, sizeof(output));
+		/* Gen6 has no rate: one CRC error on an ACK/NAK DLLP */
+		if (!enable)
+			return switchtec_inject_err_stop_gen6(dev, phys_port_id);
+		return switchtec_inject_err_crc_gen6(dev, phys_port_id, 1,
+						     SWITCHTEC_LNKERR_GEN6_CRC_ACK_NAK_DLLP);
 	}
 
 	struct switchtec_lnkerr_dllp_crc_in cmd = {
@@ -2603,16 +2725,24 @@ static int switchtec_inject_err_tlp_lcrc_gen5(struct switchtec_dev *dev,
  * @brief Inject a TLP LCRC error into a physical port
  * @param[in] dev	Switchtec device handle
  * @param[in] phy_port Physical port id
- * @param[in] rate	Rate of the error injection
+ * @param[in] enable	Enable TLP LCRC error injection
+ * @param[in] rate	Rate of the error injection (not used on Gen6)
  * @return 0 on success, or a negative value on failure
+ *
+ * Gen6: enable != 0 injects one LCRC error, enable == 0 calls
+ * switchtec_inject_err_stop_gen6(). Use switchtec_inject_err_crc_gen6()
+ * with SWITCHTEC_LNKERR_GEN6_CRC_TLP_LCRC for a count.
  */
 int switchtec_inject_err_tlp_lcrc(struct switchtec_dev *dev, int phy_port,
 				  int enable, uint8_t rate)
 {
 	int ret;
 	if (switchtec_is_gen6(dev)) {
-		errno = ENOTSUP;
-		return -1;
+		/* Gen6 has no rate: one LCRC error on a transmitted TLP */
+		if (!enable)
+			return switchtec_inject_err_stop_gen6(dev, phy_port);
+		return switchtec_inject_err_crc_gen6(dev, phy_port, 1,
+						     SWITCHTEC_LNKERR_GEN6_CRC_TLP_LCRC);
 	} else if (switchtec_is_gen4(dev)) {
 		ret = switchtec_inject_err_tlp_lcrc_gen4(dev, phy_port, enable, rate);
 		return ret;
@@ -2629,21 +2759,19 @@ int switchtec_inject_err_tlp_lcrc(struct switchtec_dev *dev, int phy_port,
  * @param[in] dev	Switchtec device handle
  * @param[in] phys_port_id Physical port id
  * @return 0 on success, or a negative value on failure
+ *
+ * Gen6: one TLP with sequence number + 1. Use
+ * switchtec_inject_err_tlp_seq_num_gen6() for count, type and offset.
  */
 int switchtec_inject_err_tlp_seq_num(struct switchtec_dev *dev, int phys_port_id)
 {
 	uint32_t output;
 
-	if (switchtec_is_gen6(dev)) {
-		struct switchtec_lnkerr_tlp_seqn_gen6_in cmd = {
-			.subcmd = MRPC_ERR_INJ_TLP_SEQ_GEN6,
-			.phys_port_id = phys_port_id,
-			.err_count = 1,
-		};
-
-		return switchtec_cmd(dev, MRPC_MRPC_ERR_INJ, &cmd,
-				     sizeof(cmd), &output, sizeof(output));
-	}
+	/* Gen6: offset 0 would inject nothing, so add 1 to one TLP */
+	if (switchtec_is_gen6(dev))
+		return switchtec_inject_err_tlp_seq_num_gen6(dev, phys_port_id, 1,
+							     SWITCHTEC_LNKERR_GEN6_SEQ_TLP,
+							     1);
 
 	struct switchtec_lnkerr_tlp_seqn_in cmd = {
 		.subcmd = MRPC_ERR_INJ_TLP_SEQ,
@@ -2661,16 +2789,19 @@ int switchtec_inject_err_tlp_seq_num(struct switchtec_dev *dev, int phys_port_id
  * @param[in] seq_num	Sequence Number of ACK to be changed to a NACK (0-4095)
  * @param[in] count		Number of times to replace ACK with NACK (0-255)
  * @return 0 on success, or a negative value on failure
+ *
+ * Gen6: seq_num is not used, an ACK cannot be selected by its sequence
+ * number. NAKs are transmitted in place of the next count ACKs; count 0 =
+ * continuous until stopped.
  */
 int switchtec_inject_err_ack_nack(struct switchtec_dev *dev, int phys_port_id,
 				  uint16_t seq_num, uint8_t count)
 {
 	uint32_t output;
 
-	if (switchtec_is_gen6(dev)) {
-		errno = ENOTSUP;
-		return -1;
-	}
+	if (switchtec_is_gen6(dev))
+		return switchtec_inject_err_dllp_gen6(dev, phys_port_id, count,
+						      SWITCHTEC_LNKERR_GEN6_DLLP_NAK);
 
 	struct switchtec_lnkerr_ack_nack_in cmd = {
 		.subcmd = MRPC_ERR_INJ_ACK_NACK,
