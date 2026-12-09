@@ -1384,12 +1384,12 @@ static int eye_graph(enum output_format fmt, struct range *X, struct range *Y,
 				      status_ptr, NULL, NULL);
 }
 
-static double *eye_capture_dev_gen5(struct switchtec_dev *dev,
-				    int port_id, int lane_id, int num_lanes,
-				    int capture_depth, int* num_phases, int* gen,
-				    int sar_sel, int intleav_sel, int hstep,
-				    int data_mode, int eye_mode, uint64_t refclk,
-				    int vstep)
+static double *eye_capture_dev_gen56(struct switchtec_dev *dev,
+				     int port_id, int lane_id, int num_lanes,
+				     int capture_depth, int* num_phases, int* gen,
+				     int sar_sel, int intleav_sel, int hstep,
+				     int data_mode, int eye_mode, uint64_t refclk,
+				     int vstep)
 {
 	int bin, j, ret, lane, num_phases_l, stride;
 	struct switchtec_status sw_status;
@@ -1646,13 +1646,13 @@ static int eye(int argc, char **argv)
 
 	if (!pixels) {
 		if (switchtec_is_gen5(cfg.dev) || switchtec_is_gen6(cfg.dev)) {
-			pixels = eye_capture_dev_gen5(cfg.dev, cfg.port_id,
-						      cfg.lane_id, cfg.num_lanes,
-						      cfg.capture_depth,
-						      &num_phases, &gen, cfg.sar_sel,
-						      cfg.intleav_sel, cfg.hstep,
-						      cfg.data_mode, cfg.eye_modes_gen6,
-						      cfg.refclk, cfg.y_range.step);
+			pixels = eye_capture_dev_gen56(cfg.dev, cfg.port_id,
+						       cfg.lane_id, cfg.num_lanes,
+						       cfg.capture_depth,
+						       &num_phases, &gen, cfg.sar_sel,
+						       cfg.intleav_sel, cfg.hstep,
+						       cfg.data_mode, cfg.eye_modes_gen6,
+						       cfg.refclk, cfg.y_range.step);
 			if (!pixels)
 				return -1;
 
