@@ -296,9 +296,7 @@ static int bdf_match(const char *bdf1, const char *bdf2)
 int switchtec_find_port_by_bdf(struct switchtec_dev *dev, const char *target_bdf,
 			       struct switchtec_port_info *info)
 {
-	int p, usp_idx = 0, dsp_idx = 0;
-	int num_usps = 0;
-	uint32_t dsp_gas_base;
+	int p, pff;
 	int nr_ports;
 	struct switchtec_status *status;
 	int ret = 0;
@@ -316,15 +314,6 @@ int switchtec_find_port_by_bdf(struct switchtec_dev *dev, const char *target_bdf
 	}
 
 	for (p = 0; p < nr_ports; p++) {
-		if (status[p].port.upstream)
-			num_usps++;
-	}
-
-	/* DSP region starts after USPs + 1 for MGMT */
-	dsp_gas_base = SWITCHTEC_CAP_GAS_BASE +
-		       ((num_usps + 1) * SWITCHTEC_CAP_DEV_STRIDE);
-
-	for (p = 0; p < nr_ports; p++) {
 		struct switchtec_status *s = &status[p];
 
 		if (s->port.partition == SWITCHTEC_UNBOUND_PORT)
@@ -333,25 +322,28 @@ int switchtec_find_port_by_bdf(struct switchtec_dev *dev, const char *target_bdf
 		if (!s->pci_bdf)
 			continue;
 
-		if (bdf_match(s->pci_bdf, target_bdf)) {
-			info->bdf = s->pci_bdf;
-			if (s->port.upstream) {
-				info->port_type = SWITCHTEC_CAP_PORT_USP;
-				info->gas_base = SWITCHTEC_CAP_GAS_BASE +
-						 (usp_idx * SWITCHTEC_CAP_DEV_STRIDE);
-			} else {
-				info->port_type = SWITCHTEC_CAP_PORT_DSP;
-				info->gas_base = dsp_gas_base +
-						 (dsp_idx * SWITCHTEC_CAP_DEV_STRIDE);
-			}
-			switchtec_status_free(status, nr_ports);
-			return 0;
+		if (!bdf_match(s->pci_bdf, target_bdf))
+			continue;
+
+		/*
+		 * The per-port config space mirror in GAS is indexed by
+		 * PFF instance, which is assigned per partition. Look it
+		 * up rather than deriving it from port ordering.
+		 */
+		ret = switchtec_port_to_pff(dev, s->port.partition,
+					    s->port.log_id, &pff);
+		if (ret) {
+			switchtec_perror("port_to_pff");
+			goto free_status;
 		}
 
-		if (s->port.upstream)
-			usp_idx++;
-		else
-			dsp_idx++;
+		info->bdf = s->pci_bdf;
+		info->port_type = s->port.upstream ? SWITCHTEC_CAP_PORT_USP :
+						     SWITCHTEC_CAP_PORT_DSP;
+		info->gas_base = SWITCHTEC_CAP_GAS_BASE +
+				 (pff * SWITCHTEC_CAP_DEV_STRIDE);
+		switchtec_status_free(status, nr_ports);
+		return 0;
 	}
 
 	fprintf(stderr, "BDF %s not found in switch ports\n", target_bdf);
