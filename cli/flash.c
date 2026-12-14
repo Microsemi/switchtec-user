@@ -39,6 +39,23 @@
 
 #define MRPC_ERR_SPI_FLASH_INVALID_SUBCMD 0x64023
 
+/*
+ * The library rejects a write with EINVAL if the flash is in ECC mode and
+ * the offset is not on an ECC word boundary. Print a clear message for
+ * that case and return true.
+ */
+static bool spi_flash_ecc_offset_error(unsigned long offset)
+{
+	if (errno != EINVAL || !(offset % SWITCHTEC_SPI_FLASH_ECC_WORD))
+		return false;
+
+	fprintf(stderr,
+		"offset 0x%lx is not a multiple of %u, which is required "
+		"when the SPI flash is in ECC mode\n",
+		offset, SWITCHTEC_SPI_FLASH_ECC_WORD);
+	return true;
+}
+
 #define CMD_DESC_SPI_FLASH_ERASE \
 	"erase one 64 KiB SPI flash sector (destructive)"
 
@@ -227,7 +244,8 @@ static int spi_flash_write(int argc, char **argv)
 		{"offset", .cfg_type = CFG_LONG_SUFFIX,
 		 .value_addr = &cfg.offset,
 		 .argument_type = required_positional,
-		 .help = "byte offset to write to"},
+		 .help = "byte offset to write to (must be a multiple of 24 "
+			 "if the SPI flash is in ECC mode)"},
 		{"filename", .cfg_type = CFG_FD_RD,
 		 .value_addr = &cfg.in_fd,
 		 .argument_type = required_positional,
@@ -332,6 +350,9 @@ static int spi_flash_write(int argc, char **argv)
 	ret = switchtec_spi_flash_write(cfg.dev, cfg.offset, len, buf);
 	free(buf);
 	if (ret < 0) {
+		if (spi_flash_ecc_offset_error(cfg.offset))
+			return 1;
+
 		/* switchtec_spi_flash_write() collapses to -1 on any
 		 * failure; the raw MRPC_ERR_SPI_FLASH_* code (needed to
 		 * detect INVALID_SUBCMD specifically) only survives in
@@ -424,7 +445,8 @@ static int spi_flash_download(int argc, char **argv)
 		 .argument_type = required_positional,
 		 .help = "destination byte offset (need not be "
 			 "sector-aligned -- the covering sector range is "
-			 "erased first)"},
+			 "erased first; must be a multiple of 24 if the "
+			 "SPI flash is in ECC mode)"},
 		{"filename", .cfg_type = CFG_FD_RD,
 		 .value_addr = &cfg.in_fd,
 		 .argument_type = required_positional,
@@ -544,7 +566,7 @@ static int spi_flash_download(int argc, char **argv)
 					"Error: spi-flash-download failed "
 					"during erase phase with MRPC code "
 					"0x%x\n", ret);
-		} else {
+		} else if (!spi_flash_ecc_offset_error(cfg.offset)) {
 			if (ERRNO_MRPC(errno) ==
 			    MRPC_ERR_SPI_FLASH_INVALID_SUBCMD)
 				fprintf(stderr,
