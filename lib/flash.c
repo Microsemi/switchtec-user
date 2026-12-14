@@ -114,11 +114,6 @@ int switchtec_spi_flash_erase_sector(struct switchtec_dev *dev,
 	};
 	struct spi_flash_erase_out out;
 
-	if (offset % SWITCHTEC_SPI_FLASH_SECTOR_SIZE) {
-		errno = EINVAL;
-		return -1;
-	}
-
 	ret = switchtec_cmd(dev, MRPC_SPI_FLASH_OP, &in, sizeof(in),
 			    &out, sizeof(out));
 	if (ret < 0)

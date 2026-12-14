@@ -31,7 +31,7 @@
  * @defgroup SPI-Flash
  * @brief Functions to access the SPI Flash
  *
- * Generic, low-level SPI flash primitives: erase one 64 KiB sector, read
+ * Generic, low-level SPI flash primitives: erase one sector, read
  * raw bytes, write raw bytes, and query the erase-sector size covering a
  * given offset. Not bound to any particular use case (e.g. 
  * downloading/restoring a full image). These can be composed for whatever 
@@ -107,10 +107,12 @@ struct switchtec_spi_flash_erase_result {
 };
 
 /**
- * @brief Erase one 64 KiB sector.
+ * @brief Erase one sector.
  * @param[in]  dev	Switchtec device handle
- * @param[in]  offset	Sector-beginning byte offset (must be a multiple
- *			of SWITCHTEC_SPI_FLASH_SECTOR_SIZE)
+ * @param[in]  offset	Sector-beginning byte offset. It must be a multiple
+ *			of the erase-sector size at that offset (see
+ *			switchtec_spi_flash_get_erase_size()); the firmware
+ *			checks this and rejects an unaligned offset.
  * @param[out] res	Filled in with the result (status/flm_rc/erased
  *			range) on both success and validation-rejection --
  *			may be NULL if the caller only cares about the
