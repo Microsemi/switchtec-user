@@ -1384,30 +1384,29 @@ static int eye_graph(enum output_format fmt, struct range *X, struct range *Y,
 				      status_ptr, NULL, NULL);
 }
 
-static double *eye_capture_dev_gen5(struct switchtec_dev *dev,
-				    int port_id, int lane_id, int num_lanes,
-				    int capture_depth, int* num_phases, int* gen,
-				    int sar_sel, int intleav_sel, int hstep,
-				    int data_mode, int eye_mode, uint64_t refclk,
-				    int vstep)
+static double *eye_capture_dev_gen56(struct switchtec_dev *dev,
+				     int port_id, int lane_id, int num_lanes,
+				     int capture_depth, int* num_phases, int* gen,
+				     int sar_sel, int intleav_sel, int hstep,
+				     int data_mode, int eye_mode, uint64_t refclk,
+				     int vstep)
 {
-	int bin, j, ret, first_lane, num_phases_l, stride;
+	int bin, j, ret, lane, num_phases_l, stride;
 	struct switchtec_status sw_status;
 	double tmp[64];
 	double *ber_data = NULL;
 
-	first_lane = switchtec_calc_lane_id(dev, port_id, lane_id, NULL);
-
 	for (j = 0; j < num_lanes; j++) {
 		int lane_mask[5] = {};
 
-		ret = switchtec_calc_lane_mask(dev, port_id, lane_id + j,
-					       1, lane_mask, &sw_status);
-		if (ret < 0) {
+		lane = switchtec_calc_lane_id(dev, port_id, lane_id + j,
+					      &sw_status);
+		if (lane < 0) {
 			switchtec_perror("Invalid lane");
 			free(ber_data);
 			return NULL;
 		}
+		lane_mask[lane >> 5] |= 1 << (lane & 0x1F);
 
 		ret = switchtec_diag_eye_start(dev, lane_mask, NULL, NULL, 0,
 					       capture_depth, sar_sel,
@@ -1425,7 +1424,7 @@ static double *eye_capture_dev_gen5(struct switchtec_dev *dev,
 		}
 
 		for (bin = 0; bin < 64; bin++) {
-			ret = switchtec_diag_eye_read(dev, first_lane + j, bin,
+			ret = switchtec_diag_eye_read(dev, lane, bin,
 						      &num_phases_l, tmp);
 			if (ret) {
 				switchtec_perror("eye_read");
@@ -1647,13 +1646,13 @@ static int eye(int argc, char **argv)
 
 	if (!pixels) {
 		if (switchtec_is_gen5(cfg.dev) || switchtec_is_gen6(cfg.dev)) {
-			pixels = eye_capture_dev_gen5(cfg.dev, cfg.port_id,
-						      cfg.lane_id, cfg.num_lanes,
-						      cfg.capture_depth,
-						      &num_phases, &gen, cfg.sar_sel,
-						      cfg.intleav_sel, cfg.hstep,
-						      cfg.data_mode, cfg.eye_modes_gen6,
-						      cfg.refclk, cfg.y_range.step);
+			pixels = eye_capture_dev_gen56(cfg.dev, cfg.port_id,
+						       cfg.lane_id, cfg.num_lanes,
+						       cfg.capture_depth,
+						       &num_phases, &gen, cfg.sar_sel,
+						       cfg.intleav_sel, cfg.hstep,
+						       cfg.data_mode, cfg.eye_modes_gen6,
+						       cfg.refclk, cfg.y_range.step);
 			if (!pixels)
 				return -1;
 
