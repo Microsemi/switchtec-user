@@ -57,11 +57,12 @@ static bool spi_flash_ecc_offset_error(unsigned long offset)
 }
 
 #define CMD_DESC_SPI_FLASH_ERASE \
-	"erase one 64 KiB SPI flash sector (destructive)"
+	"erase one SPI flash sector (destructive)"
 
 static int spi_flash_erase(int argc, char **argv)
 {
 	int ret;
+	uint32_t sector_size;
 	struct switchtec_spi_flash_erase_result res;
 
 	static struct {
@@ -75,7 +76,8 @@ static int spi_flash_erase(int argc, char **argv)
 		 .value_addr = &cfg.offset,
 		 .argument_type = required_positional,
 		 .help = "sector-beginning byte offset to erase "
-			 "(must be a multiple of 0x10000)"},
+			 "(must be a multiple of the erase-sector size, "
+			 "see get_erase_size)"},
 		{"yes", 'y', "", CFG_NONE, &cfg.assume_yes, no_argument,
 		 "assume yes when prompted"},
 		{NULL}};
@@ -95,19 +97,32 @@ static int spi_flash_erase(int argc, char **argv)
 		return 1;
 	}
 
-	if (cfg.offset % SWITCHTEC_SPI_FLASH_SECTOR_SIZE) {
-		fprintf(stderr,
-			"offset 0x%lx is not a multiple of the 64 KiB "
-			"sector size (0x10000)\n", cfg.offset);
+	ret = switchtec_spi_flash_get_erase_size(cfg.dev, cfg.offset,
+						 &sector_size);
+	if (ret) {
+		switchtec_perror("spi-flash-erase (get erase size)");
+		return 1;
+	}
+	if (!sector_size) {
+		fprintf(stderr, "the device reported an erase-sector size of 0\n");
 		return 1;
 	}
 
-	printf("This will erase the 64 KiB sector at offset 0x%08lx "
+	if (cfg.offset % sector_size) {
+		fprintf(stderr,
+			"offset 0x%lx is not the start of an erase sector "
+			"(sector size 0x%x, the sector containing it starts at 0x%lx)\n",
+			cfg.offset, sector_size,
+			cfg.offset - cfg.offset % sector_size);
+		return 1;
+	}
+
+	printf("This will erase the 0x%x-byte sector at offset 0x%08lx "
 	       "(0x%08lx-0x%08lx) on %s.\n",
-	       cfg.offset, cfg.offset,
-	       cfg.offset + SWITCHTEC_SPI_FLASH_SECTOR_SIZE - 1,
+	       sector_size, cfg.offset, cfg.offset,
+	       cfg.offset + sector_size - 1,
 	       switchtec_name(cfg.dev));
-	printf("Note: real-hardware erase timing for a single 64 KiB "
+	printf("Note: real-hardware erase timing for a single "
 	       "sector varies from about 6ms to over 120ms depending on "
 	       "whether the sector already held real data. This command "
 	       "blocks until the erase completes.\n");
