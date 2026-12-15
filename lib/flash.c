@@ -325,6 +325,14 @@ int switchtec_spi_flash_write(struct switchtec_dev *dev, uint32_t offset,
 	return (int)total_wrote;
 }
 
+int switchtec_spi_flash_write_check(struct switchtec_dev *dev, uint32_t offset,
+				     size_t len)
+{
+	struct spi_flash_writer w;
+
+	return spi_flash_writer_init(&w, dev, offset, len);
+}
+
 int switchtec_spi_flash_download(struct switchtec_dev *dev, FILE *fimg,
 				  uint32_t offset, size_t len,
 				  bool erase, bool verify,

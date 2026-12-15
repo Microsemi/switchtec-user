@@ -172,6 +172,20 @@ int switchtec_spi_flash_read(struct switchtec_dev *dev, uint32_t offset,
 int switchtec_spi_flash_write(struct switchtec_dev *dev, uint32_t offset,
 			       size_t len, const void *buf);
 
+/**
+ * @brief Check that switchtec_spi_flash_write() accepts a write.
+ * @param[in]  dev	Switchtec device handle
+ * @param[in]  offset	Byte offset to write to
+ * @param[in]  len	Number of bytes to write
+ * @return 0 if the write is accepted, -1 with errno set to EINVAL if not.
+ *
+ * Runs the same offset checks as switchtec_spi_flash_write() without
+ * writing anything, so that a caller can reject a write before it erases
+ * the destination.
+ */
+int switchtec_spi_flash_write_check(struct switchtec_dev *dev, uint32_t offset,
+				     size_t len);
+
  /** Returned by switchtec_spi_flash_download() when verify is true and the
  *  post-write read-back did not match the source data. Deliberately
  *  outside the MRPC_ERR_SPI_FLASH_* range (all 0x64000+, always positive)

@@ -266,7 +266,7 @@ static int spi_flash_write(int argc, char **argv)
 		 .argument_type = required_positional,
 		 .help = "input file"},
 		{"erase", 'e', "", CFG_NONE, &cfg.erase_first, no_argument,
-		 "erase every 64 KiB sector spanned by the write range "
+		 "erase every sector spanned by the write range "
 		 "first (destructive -- prompts for confirmation unless "
 		 "--yes is also given)"},
 		{"yes", 'y', "", CFG_NONE, &cfg.assume_yes, no_argument,
@@ -323,17 +323,38 @@ static int spi_flash_write(int argc, char **argv)
 	}
 
 	if (cfg.erase_first) {
-		unsigned long sector_start =
-			cfg.offset - (cfg.offset % SWITCHTEC_SPI_FLASH_SECTOR_SIZE);
-		unsigned long sector_end =
-			cfg.offset + len - 1;
-		sector_end -= sector_end % SWITCHTEC_SPI_FLASH_SECTOR_SIZE;
-		unsigned long s;
+		unsigned long sector_start, sector_end, s;
+		uint32_t sector_size;
 
-		printf("This will erase every 64 KiB sector from "
+		/* Reject a write that cannot be done before erasing anything */
+		if (switchtec_spi_flash_write_check(cfg.dev, cfg.offset, len)) {
+			if (!spi_flash_ecc_offset_error(cfg.offset))
+				switchtec_perror("spi-flash-write");
+			free(buf);
+			return 1;
+		}
+
+		ret = switchtec_spi_flash_get_erase_size(cfg.dev, cfg.offset,
+							 &sector_size);
+		if (ret) {
+			switchtec_perror("spi-flash-write (get erase size)");
+			free(buf);
+			return 1;
+		}
+		if (!sector_size) {
+			fprintf(stderr, "the device reported an erase-sector size of 0\n");
+			free(buf);
+			return 1;
+		}
+
+		sector_start = cfg.offset - cfg.offset % sector_size;
+		sector_end = cfg.offset + len - 1;
+		sector_end -= sector_end % sector_size;
+
+		printf("This will erase every 0x%x-byte sector from "
 		       "0x%08lx to 0x%08lx on %s before writing.\n",
-		       sector_start,
-		       sector_end + SWITCHTEC_SPI_FLASH_SECTOR_SIZE - 1,
+		       sector_size, sector_start,
+		       sector_end + sector_size - 1,
 		       switchtec_name(cfg.dev));
 
 		ret = ask_if_sure(cfg.assume_yes);
@@ -344,7 +365,7 @@ static int spi_flash_write(int argc, char **argv)
 
 		for (s = sector_start;
 		     s <= sector_end && s < SWITCHTEC_SPI_FLASH_SIZE;
-		     s += SWITCHTEC_SPI_FLASH_SECTOR_SIZE) {
+		     s += sector_size) {
 			ret = switchtec_spi_flash_erase_sector(cfg.dev, s,
 								NULL);
 			if (ret) {
