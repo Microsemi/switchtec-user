@@ -83,6 +83,9 @@ enum switchtec_spi_flash_sub_cmd {
  *  12-byte input header is co-resident with the payload in the same
  *  1024-byte MRPC buffer, so only 1012 bytes remain for data. */
 #define SWITCHTEC_SPI_FLASH_WRITE_MAX     1012U
+/** If the SPI flash is not in ECC mode, the offset and length of each Write
+ *  must be a multiple of this size (one flash word). */
+#define SWITCHTEC_SPI_FLASH_WORD          2U
 /** In ECC mode, the offset and length of each Write must be a multiple
  *  of this size (one ECC word). */
 #define SWITCHTEC_SPI_FLASH_ECC_WORD      24U
@@ -160,6 +163,10 @@ int switchtec_spi_flash_read(struct switchtec_dev *dev, uint32_t offset,
  * switchtec_spi_flash_erase_sector()). This matches the firmware's own
  * spi write primitive.
  *
+ * If the flash is not in ECC mode, offset and len must be multiples of
+ * SWITCHTEC_SPI_FLASH_WORD, otherwise -1 is returned with errno set to
+ * EINVAL and nothing is written.
+ *
  * If the flash is in ECC mode (detected from the erase-sector size at
  * offset), offset must be a multiple of SWITCHTEC_SPI_FLASH_ECC_WORD,
  * otherwise -1 is returned with errno set to EINVAL and nothing is
@@ -179,7 +186,7 @@ int switchtec_spi_flash_write(struct switchtec_dev *dev, uint32_t offset,
  * @param[in]  len	Number of bytes to write
  * @return 0 if the write is accepted, -1 with errno set to EINVAL if not.
  *
- * Runs the same offset checks as switchtec_spi_flash_write() without
+ * Runs the same checks as switchtec_spi_flash_write() without
  * writing anything, so that a caller can reject a write before it erases
  * the destination.
  */
@@ -214,9 +221,12 @@ int switchtec_spi_flash_write_check(struct switchtec_dev *dev, uint32_t offset,
  * @param[in] fimg    Open, readable, seekable file
  * @param[in] offset  Destination byte offset. Does not need to be
  *                    sector-aligned. In ECC mode, it must be a multiple
- *                    of SWITCHTEC_SPI_FLASH_ECC_WORD (checked before
- *                    anything is erased; -1 with errno EINVAL).
- * @param[in] len     Number of bytes to write
+ *                    of SWITCHTEC_SPI_FLASH_ECC_WORD, otherwise of
+ *                    SWITCHTEC_SPI_FLASH_WORD (checked before anything
+ *                    is erased; -1 with errno EINVAL).
+ * @param[in] len     Number of bytes to write. If the flash is not in ECC
+ *                    mode, it must be a multiple of
+ *                    SWITCHTEC_SPI_FLASH_WORD (checked the same way).
  * @param[in] erase   If true, erase every sector the write range covers first. 
  * 		      If false, the caller asserts the destination is already 
  * 		      erased and phase 1 is skipped entirely.

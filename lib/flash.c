@@ -187,6 +187,9 @@ int switchtec_spi_flash_read(struct switchtec_dev *dev, uint32_t offset,
  * Write state shared by switchtec_spi_flash_write() and the write phase of
  * switchtec_spi_flash_download().
  *
+ * If the flash is not in ECC mode, the offset and the length of each write
+ * must be a multiple of SWITCHTEC_SPI_FLASH_WORD.
+ *
  * In ECC mode the firmware stores the data in ECC words of
  * SWITCHTEC_SPI_FLASH_ECC_WORD bytes, so the offset and the length of each
  * write must be a multiple of that size. The offset must already be
@@ -227,8 +230,14 @@ static int spi_flash_writer_init(struct spi_flash_writer *w,
 	w->chunk_max = SWITCHTEC_SPI_FLASH_WRITE_MAX;
 	w->pad_len = 0;
 
-	if (!spi_flash_is_ecc(dev, offset))
+	if (!spi_flash_is_ecc(dev, offset)) {
+		if (offset % SWITCHTEC_SPI_FLASH_WORD ||
+		    len % SWITCHTEC_SPI_FLASH_WORD) {
+			errno = EINVAL;
+			return -1;
+		}
 		return 0;
+	}
 
 	if (offset % SWITCHTEC_SPI_FLASH_ECC_WORD) {
 		errno = EINVAL;

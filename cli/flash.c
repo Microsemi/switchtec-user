@@ -40,20 +40,37 @@
 #define MRPC_ERR_SPI_FLASH_INVALID_SUBCMD 0x64023
 
 /*
- * The library rejects a write with EINVAL if the flash is in ECC mode and
- * the offset is not on an ECC word boundary. Print a clear message for
- * that case and return true.
+ * The library rejects a write with EINVAL if the offset (or, if the flash
+ * is not in ECC mode, the length) is not a multiple of the word size of the
+ * flash mode. In ECC mode the erase-sector size is a multiple of 3. Print a
+ * clear message for that case and return 0. Otherwise return -1 with errno
+ * unchanged.
  */
-static bool spi_flash_ecc_offset_error(unsigned long offset)
+static int spi_flash_write_error(struct switchtec_dev *dev,
+				 unsigned long offset, unsigned long len)
 {
-	if (errno != EINVAL || !(offset % SWITCHTEC_SPI_FLASH_ECC_WORD))
-		return false;
+	unsigned int word = SWITCHTEC_SPI_FLASH_WORD;
+	uint32_t sector_size;
+	int err = errno;
 
-	fprintf(stderr,
-		"offset 0x%lx is not a multiple of %u, which is required "
-		"when the SPI flash is in ECC mode\n",
-		offset, SWITCHTEC_SPI_FLASH_ECC_WORD);
-	return true;
+	if (err != EINVAL)
+		return -1;
+
+	if (!switchtec_spi_flash_get_erase_size(dev, offset, &sector_size) &&
+	    sector_size && !(sector_size % 3)) {
+		word = SWITCHTEC_SPI_FLASH_ECC_WORD;
+	} else if (!(offset % word) && len % word) {
+		fprintf(stderr, "length %lu is not a multiple of %u\n", len, word);
+		return 0;
+	}
+
+	if (!(offset % word)) {
+		errno = err;
+		return -1;
+	}
+
+	fprintf(stderr, "offset 0x%lx is not a multiple of %u\n", offset, word);
+	return 0;
 }
 
 #define CMD_DESC_SPI_FLASH_ERASE \
@@ -328,7 +345,7 @@ static int spi_flash_write(int argc, char **argv)
 
 		/* Reject a write that cannot be done before erasing anything */
 		if (switchtec_spi_flash_write_check(cfg.dev, cfg.offset, len)) {
-			if (!spi_flash_ecc_offset_error(cfg.offset))
+			if (spi_flash_write_error(cfg.dev, cfg.offset, len))
 				switchtec_perror("spi-flash-write");
 			free(buf);
 			return 1;
@@ -386,7 +403,7 @@ static int spi_flash_write(int argc, char **argv)
 	ret = switchtec_spi_flash_write(cfg.dev, cfg.offset, len, buf);
 	free(buf);
 	if (ret < 0) {
-		if (spi_flash_ecc_offset_error(cfg.offset))
+		if (!spi_flash_write_error(cfg.dev, cfg.offset, len))
 			return 1;
 
 		/* switchtec_spi_flash_write() collapses to -1 on any
@@ -602,7 +619,7 @@ static int spi_flash_download(int argc, char **argv)
 					"Error: spi-flash-download failed "
 					"during erase phase with MRPC code "
 					"0x%x\n", ret);
-		} else if (!spi_flash_ecc_offset_error(cfg.offset)) {
+		} else if (spi_flash_write_error(cfg.dev, cfg.offset, len)) {
 			if (ERRNO_MRPC(errno) ==
 			    MRPC_ERR_SPI_FLASH_INVALID_SUBCMD)
 				fprintf(stderr,
