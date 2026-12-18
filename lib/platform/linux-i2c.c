@@ -42,6 +42,7 @@
 #include <stddef.h>
 #include <assert.h>
 #include <string.h>
+#include <time.h>
 
 #include <linux/i2c.h>
 #include <linux/i2c-dev.h>
@@ -61,6 +62,13 @@ struct switchtec_i2c {
 
 #define MAX_RETRY_COUNT  100
 #define MAX_STATUS_GET_RETRY  50
+/*
+ * Max time to wait for the write status while the switch does not answer.
+ * The switch may not answer I2C until a long MRPC command has finished,
+ * which can take several seconds (e.g. log-dump -t FTDC).
+ */
+#define MAX_STATUS_GET_TIMEOUT_MS  5000
+#define GAS_TWI_NO_ANSWER  0xFE
 #define PEC_BYTE_COUNT  1
 #define TWI_ENHANCED_MODE  0x80
 #define GAS_TWI_MRPC_ERR  0x20
@@ -320,6 +328,15 @@ i2c_write_fail:
 	return -1;
 }
 
+static unsigned long i2c_elapsed_ms(const struct timespec *start)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (now.tv_sec - start->tv_sec) * 1000 +
+	       (now.tv_nsec - start->tv_nsec) / 1000000;
+}
+
 static uint8_t i2c_gas_write_status_get(struct switchtec_dev *dev,
 					 uint8_t tag)
 {
@@ -336,6 +353,7 @@ static uint8_t i2c_gas_write_status_get(struct switchtec_dev *dev,
 
 	uint8_t msg_0_pec, pec;
 	uint8_t retry_count = 0;
+	struct timespec start;
 
 	msgs[0].addr = msgs[1].addr = idev->i2c_addr;
 	msgs[0].flags = 0;
@@ -346,12 +364,18 @@ static uint8_t i2c_gas_write_status_get(struct switchtec_dev *dev,
 	msgs[1].len = 3;
 	msgs[1].buf = rx_buf;
 
+	clock_gettime(CLOCK_MONOTONIC, &start);
 	do {
 		ret = ioctl(idev->fd, I2C_RDWR, &rwdata);
 		if (ret < 0) {
-			retry_count++;
-			/* Delay is typically only needed for BL1/2 phase */
+			/*
+			 * No answer: the switch is busy. Wait by time, not by
+			 * tries, so the command is not written again while it
+			 * is still running.
+			 */
 			usleep(2000);
+			if (i2c_elapsed_ms(&start) >= MAX_STATUS_GET_TIMEOUT_MS)
+				return GAS_TWI_NO_ANSWER;
 			continue;
 		}
 
@@ -384,6 +408,10 @@ static void i2c_gas_write(struct switchtec_dev *dev, void __gas *dest,
 		status = i2c_gas_write_status_get(dev, tag);
 		if (status == 0 || status == GAS_TWI_MRPC_ERR)
 			break;
+		if (status == GAS_TWI_NO_ANSWER) {
+			retry_count = MAX_RETRY_COUNT;
+			break;
+		}
 
 		/* Extra delay is typically only needed for BL1/2 phase */
 		usleep(1000);
@@ -408,6 +436,8 @@ static void i2c_gas_write_no_retry(struct switchtec_dev *dev, void __gas *dest,
 		status = i2c_gas_write_status_get(dev, tag);
 		if (status == 0 || status == GAS_TWI_MRPC_ERR)
 			return;
+		if (status == GAS_TWI_NO_ANSWER)
+			break;
 
 		/* Extra delay is typically only needed for BL1/2 phase */
 		usleep(1000);
