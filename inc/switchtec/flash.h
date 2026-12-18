@@ -31,7 +31,7 @@
  * @defgroup SPI-Flash
  * @brief Functions to access the SPI Flash
  *
- * Generic, low-level SPI flash primitives: erase one 64 KiB sector, read
+ * Generic, low-level SPI flash primitives: erase one sector, read
  * raw bytes, write raw bytes, and query the erase-sector size covering a
  * given offset. Not bound to any particular use case (e.g. 
  * downloading/restoring a full image). These can be composed for whatever 
@@ -83,6 +83,16 @@ enum switchtec_spi_flash_sub_cmd {
  *  12-byte input header is co-resident with the payload in the same
  *  1024-byte MRPC buffer, so only 1012 bytes remain for data. */
 #define SWITCHTEC_SPI_FLASH_WRITE_MAX     1012U
+/** If the SPI flash is not in ECC mode, the offset and length of each Write
+ *  must be a multiple of this size (one flash word). */
+#define SWITCHTEC_SPI_FLASH_WORD          2U
+/** In ECC mode, the offset and length of each Write must be a multiple
+ *  of this size (one ECC word). */
+#define SWITCHTEC_SPI_FLASH_ECC_WORD      24U
+/** Per-MRPC-call ceiling for Write payloads in ECC mode: the largest
+ *  multiple of SWITCHTEC_SPI_FLASH_ECC_WORD that fits in
+ *  SWITCHTEC_SPI_FLASH_WRITE_MAX. */
+#define SWITCHTEC_SPI_FLASH_ECC_WRITE_MAX 1008U
 
 /**
  * @brief Result of a synchronous Erase Sector call.
@@ -100,10 +110,12 @@ struct switchtec_spi_flash_erase_result {
 };
 
 /**
- * @brief Erase one 64 KiB sector.
+ * @brief Erase one sector.
  * @param[in]  dev	Switchtec device handle
- * @param[in]  offset	Sector-beginning byte offset (must be a multiple
- *			of SWITCHTEC_SPI_FLASH_SECTOR_SIZE)
+ * @param[in]  offset	Sector-beginning byte offset. It must be a multiple
+ *			of the erase-sector size at that offset (see
+ *			switchtec_spi_flash_get_erase_size()); the firmware
+ *			checks this and rejects an unaligned offset.
  * @param[out] res	Filled in with the result (status/flm_rc/erased
  *			range) on both success and validation-rejection --
  *			may be NULL if the caller only cares about the
@@ -150,9 +162,36 @@ int switchtec_spi_flash_read(struct switchtec_dev *dev, uint32_t offset,
  * Write never erases and the destination must already be erased (see
  * switchtec_spi_flash_erase_sector()). This matches the firmware's own
  * spi write primitive.
+ *
+ * If the flash is not in ECC mode, offset and len must be multiples of
+ * SWITCHTEC_SPI_FLASH_WORD, otherwise -1 is returned with errno set to
+ * EINVAL and nothing is written.
+ *
+ * If the flash is in ECC mode (detected from the erase-sector size at
+ * offset), offset must be a multiple of SWITCHTEC_SPI_FLASH_ECC_WORD,
+ * otherwise -1 is returned with errno set to EINVAL and nothing is
+ * written. The data is then sent in chunks of up to
+ * SWITCHTEC_SPI_FLASH_ECC_WRITE_MAX bytes. If len is not a multiple of
+ * SWITCHTEC_SPI_FLASH_ECC_WORD, the last chunk is padded to the end of its
+ * ECC word with the bytes currently stored there, which are read back
+ * first, so the flash after offset + len is left unchanged.
  */
 int switchtec_spi_flash_write(struct switchtec_dev *dev, uint32_t offset,
 			       size_t len, const void *buf);
+
+/**
+ * @brief Check that switchtec_spi_flash_write() accepts a write.
+ * @param[in]  dev	Switchtec device handle
+ * @param[in]  offset	Byte offset to write to
+ * @param[in]  len	Number of bytes to write
+ * @return 0 if the write is accepted, -1 with errno set to EINVAL if not.
+ *
+ * Runs the same checks as switchtec_spi_flash_write() without
+ * writing anything, so that a caller can reject a write before it erases
+ * the destination.
+ */
+int switchtec_spi_flash_write_check(struct switchtec_dev *dev, uint32_t offset,
+				     size_t len);
 
  /** Returned by switchtec_spi_flash_download() when verify is true and the
  *  post-write read-back did not match the source data. Deliberately
@@ -171,7 +210,9 @@ int switchtec_spi_flash_write(struct switchtec_dev *dev, uint32_t offset,
  *      sector stride comes from switchtec_spi_flash_get_erase_size() at
  *      the range's start offset. Skipped entirely if erase is false
  *   2. Write the file's len bytes starting at offset, chunked at
- *      SWITCHTEC_SPI_FLASH_WRITE_MAX per MRPC call.
+ *      SWITCHTEC_SPI_FLASH_WRITE_MAX per MRPC call. In ECC mode, the
+ *      chunks and the last-chunk padding are the same as for
+ *      switchtec_spi_flash_write().
  *   3. If verify is true, read the [offset, offset + len) range back and 
  *      byte-compare it against the same file, rewound and re-read a chunk 
  *      at a time.
@@ -179,8 +220,13 @@ int switchtec_spi_flash_write(struct switchtec_dev *dev, uint32_t offset,
  * @param[in] dev     Switchtec device handle
  * @param[in] fimg    Open, readable, seekable file
  * @param[in] offset  Destination byte offset. Does not need to be
- *                    sector-aligned.
- * @param[in] len     Number of bytes to write
+ *                    sector-aligned. In ECC mode, it must be a multiple
+ *                    of SWITCHTEC_SPI_FLASH_ECC_WORD, otherwise of
+ *                    SWITCHTEC_SPI_FLASH_WORD (checked before anything
+ *                    is erased; -1 with errno EINVAL).
+ * @param[in] len     Number of bytes to write. If the flash is not in ECC
+ *                    mode, it must be a multiple of
+ *                    SWITCHTEC_SPI_FLASH_WORD (checked the same way).
  * @param[in] erase   If true, erase every sector the write range covers first. 
  * 		      If false, the caller asserts the destination is already 
  * 		      erased and phase 1 is skipped entirely.
