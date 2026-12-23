@@ -73,6 +73,33 @@ static int spi_flash_write_error(struct switchtec_dev *dev,
 	return 0;
 }
 
+/*
+ * Check that offset, and the range [offset, offset + len) if len is not 0,
+ * are inside the SPI flash. Print why not and return 1 if they are not,
+ * otherwise return 0.
+ */
+static int spi_flash_check_range(struct switchtec_dev *dev,
+				 unsigned long offset, unsigned long len)
+{
+	unsigned long size = switchtec_spi_flash_get_size(dev);
+
+	if (offset >= size) {
+		fprintf(stderr,
+			"offset 0x%lx is outside the 0x%lx-byte SPI flash\n",
+			offset, size);
+		return 1;
+	}
+
+	if (len > size - offset) {
+		fprintf(stderr,
+			"range [0x%lx, 0x%lx) exceeds the 0x%lx-byte SPI flash\n",
+			offset, offset + len, size);
+		return 1;
+	}
+
+	return 0;
+}
+
 #define CMD_DESC_SPI_FLASH_ERASE \
 	"erase one SPI flash sector (destructive)"
 
@@ -106,13 +133,8 @@ static int spi_flash_erase(int argc, char **argv)
 		fprintf(stderr, "The 'spi-flash' command set is not supported for this generation.\n");
 		return 1;
 	}
-	if (cfg.offset >= SWITCHTEC_SPI_FLASH_SIZE) {
-		fprintf(stderr,
-			"offset 0x%lx is outside the 0x%lx-byte SPI flash\n",
-			cfg.offset,
-			(unsigned long)SWITCHTEC_SPI_FLASH_SIZE);
+	if (spi_flash_check_range(cfg.dev, cfg.offset, 0))
 		return 1;
-	}
 
 	ret = switchtec_spi_flash_get_erase_size(cfg.dev, cfg.offset,
 						 &sector_size);
@@ -208,22 +230,8 @@ static int spi_flash_read(int argc, char **argv)
 		return 1;
 	}
 
-	if (cfg.offset >= SWITCHTEC_SPI_FLASH_SIZE) {
-		fprintf(stderr,
-			"offset 0x%lx is outside the 0x%lx-byte SPI flash\n",
-			cfg.offset,
-			(unsigned long)SWITCHTEC_SPI_FLASH_SIZE);
+	if (spi_flash_check_range(cfg.dev, cfg.offset, cfg.length))
 		return 1;
-	}
-	if ((unsigned long)cfg.length >
-	    (unsigned long)(SWITCHTEC_SPI_FLASH_SIZE - cfg.offset)) {
-		fprintf(stderr,
-			"range [0x%lx, 0x%lx) exceeds the 0x%lx-byte SPI flash\n",
-			cfg.offset,
-			cfg.offset + (unsigned long)cfg.length,
-			(unsigned long)SWITCHTEC_SPI_FLASH_SIZE);
-		return 1;
-	}
 
 	buf = malloc(cfg.length);
 	if (!buf) {
@@ -297,13 +305,6 @@ static int spi_flash_write(int argc, char **argv)
 		fprintf(stderr, "The 'spi-flash' command set is not supported for this generation.\n");
 		return 1;
 	}
-	if (cfg.offset >= SWITCHTEC_SPI_FLASH_SIZE) {
-		fprintf(stderr,
-			"offset 0x%lx is outside the 0x%lx-byte SPI flash\n",
-			cfg.offset,
-			(unsigned long)SWITCHTEC_SPI_FLASH_SIZE);
-		return 1;
-	}
 
 	len = lseek(cfg.in_fd, 0, SEEK_END);
 	if (len < 0) {
@@ -317,15 +318,8 @@ static int spi_flash_write(int argc, char **argv)
 		return 1;
 	}
 
-	if ((unsigned long)len >
-	    (unsigned long)(SWITCHTEC_SPI_FLASH_SIZE - cfg.offset)) {
-		fprintf(stderr,
-			"range [0x%lx, 0x%lx) exceeds the 0x%lx-byte SPI flash\n",
-			cfg.offset,
-			cfg.offset + (unsigned long)len,
-			(unsigned long)SWITCHTEC_SPI_FLASH_SIZE);
+	if (spi_flash_check_range(cfg.dev, cfg.offset, (unsigned long)len))
 		return 1;
-	}
 
 	buf = malloc(len);
 	if (!buf) {
@@ -380,9 +374,7 @@ static int spi_flash_write(int argc, char **argv)
 			return ret;
 		}
 
-		for (s = sector_start;
-		     s <= sector_end && s < SWITCHTEC_SPI_FLASH_SIZE;
-		     s += sector_size) {
+		for (s = sector_start; s <= sector_end; s += sector_size) {
 			ret = switchtec_spi_flash_erase_sector(cfg.dev, s,
 								NULL);
 			if (ret) {
@@ -523,15 +515,6 @@ static int spi_flash_download(int argc, char **argv)
 	dl_write_started = false;
 	dl_verify_started = false;
 
-	if (cfg.offset >= SWITCHTEC_SPI_FLASH_SIZE) {
-		fprintf(stderr,
-			"offset 0x%lx is outside the 0x%lx-byte SPI flash\n",
-			cfg.offset,
-			(unsigned long)SWITCHTEC_SPI_FLASH_SIZE);
-		close(cfg.in_fd);
-		return 1;
-	}
-
 	len = lseek(cfg.in_fd, 0, SEEK_END);
 	if (len < 0) {
 		perror("lseek");
@@ -546,13 +529,8 @@ static int spi_flash_download(int argc, char **argv)
 		return 1;
 	}
 
-	if ((unsigned long)len >
-	    (unsigned long)(SWITCHTEC_SPI_FLASH_SIZE - cfg.offset)) {
-		fprintf(stderr,
-			"range [0x%lx, 0x%lx) exceeds the 0x%lx-byte SPI flash\n",
-			cfg.offset,
-			cfg.offset + (unsigned long)len,
-			(unsigned long)SWITCHTEC_SPI_FLASH_SIZE);
+	if (spi_flash_check_range(cfg.dev, cfg.offset, (unsigned long)len)) {
+		close(cfg.in_fd);
 		return 1;
 	}
 
@@ -666,13 +644,8 @@ static int spi_flash_get_erase_size(int argc, char **argv)
 		fprintf(stderr, "The 'spi-flash' command set is not supported for this generation.\n");
 		return 1;
 	}
-	if (cfg.offset >= SWITCHTEC_SPI_FLASH_SIZE) {
-		fprintf(stderr,
-			"offset 0x%lx is outside the 0x%lx-byte SPI flash\n",
-			cfg.offset,
-			(unsigned long)SWITCHTEC_SPI_FLASH_SIZE);
+	if (spi_flash_check_range(cfg.dev, cfg.offset, 0))
 		return 1;
-	}
 
 	ret = switchtec_spi_flash_get_erase_size(cfg.dev, cfg.offset,
 						 &erase_size);
