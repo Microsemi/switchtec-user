@@ -72,7 +72,8 @@ enum switchtec_spi_flash_sub_cmd {
 	SWITCHTEC_SPI_FLASH_GET_ERASE_SIZE  = 3,
 };
 
-/** Flat, unconditional flash size assumed by the firmware (non-ECC). */
+/** SPI flash size used if the device does not report it (the size of a
+ *  non-ECC flash). */
 #define SWITCHTEC_SPI_FLASH_SIZE          0x1000000UL   /* 16 MiB */
 /** Erase-sector alignment/size (64 KiB, non-ECC). */
 #define SWITCHTEC_SPI_FLASH_SECTOR_SIZE   0x10000UL
@@ -139,6 +140,14 @@ int switchtec_spi_flash_erase_sector(struct switchtec_dev *dev,
 int switchtec_spi_flash_get_erase_size(struct switchtec_dev *dev,
 					uint32_t offset,
 					uint32_t *erase_size);
+
+/**
+ * @brief Get the size of the SPI flash.
+ * @param[in]  dev	Switchtec device handle
+ * @return The size in bytes reported by the device, or
+ *	SWITCHTEC_SPI_FLASH_SIZE if the device does not report it.
+ */
+uint32_t switchtec_spi_flash_get_size(struct switchtec_dev *dev);
 
 /**
  * @brief Read raw bytes from the SPI flash.

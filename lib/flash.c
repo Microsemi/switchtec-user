@@ -366,7 +366,7 @@ int switchtec_spi_flash_download(struct switchtec_dev *dev, FILE *fimg,
 	}
 
 	range_end = (uint64_t)offset + (uint64_t)len;
-	if (range_end > SWITCHTEC_SPI_FLASH_SIZE) {
+	if (range_end > switchtec_spi_flash_get_size(dev)) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -389,7 +389,7 @@ int switchtec_spi_flash_download(struct switchtec_dev *dev, FILE *fimg,
 		sector_start = (uint64_t)offset -
 			       ((uint64_t)offset % sector_size);
 		/* Round (range_end - 1) up to the next sector boundary
-		 * range_end is already known <= SWITCHTEC_SPI_FLASH_SIZE
+		 * range_end is already known to be inside the flash
 		 * above, and len is non-zero, so range_end - 1 cannot
 		 * underflow.
 		 */

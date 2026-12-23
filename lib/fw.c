@@ -35,6 +35,7 @@
 #include "switchtec/endian.h"
 #include "switchtec/utils.h"
 #include "switchtec/mfg.h"
+#include "switchtec/flash.h"
 
 #include <unistd.h>
 #include <sys/time.h>
@@ -2240,6 +2241,30 @@ int switchtec_get_device_id_bl2(struct switchtec_dev *dev,
 	}
 
 	return ret;
+}
+
+uint32_t switchtec_spi_flash_get_size(struct switchtec_dev *dev)
+{
+	struct switchtec_flash_info_gen6 info;
+	uint8_t subcmd = MRPC_PART_INFO_GET_ALL_INFO_GEN6;
+	uint32_t size;
+	int ret;
+
+	if (!switchtec_is_gen6(dev))
+		return SWITCHTEC_SPI_FLASH_SIZE;
+
+	/* Only the fields up to and including flash_size are needed */
+	ret = switchtec_cmd(dev, MRPC_PART_INFO, &subcmd, sizeof(subcmd),
+			    &info, sizeof(info.firmware_version) +
+			    sizeof(info.flash_size));
+	if (ret)
+		return SWITCHTEC_SPI_FLASH_SIZE;
+
+	size = le32toh(info.flash_size);
+	if (!size)
+		return SWITCHTEC_SPI_FLASH_SIZE;
+
+	return size;
 }
 
 static long multicfg_subcmd(struct switchtec_dev *dev, uint32_t subcmd,
